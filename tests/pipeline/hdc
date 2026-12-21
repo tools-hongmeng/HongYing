@@ -1,0 +1,36 @@
+#!/bin/sh
+# Isolated fake for MirrorCore. Never invokes any HDC executable.
+set -eu
+[ "$1" != "-s" ] || exec /bin/sleep 60
+[ "$1 $2 $3" = "-p -s 127.0.0.1:$OHOS_HDC_SERVER_PORT" ] || exit 2
+shift 3
+case "$*" in
+    'tconn 192.168.78.9:12345') echo 'Connect OK' ;;
+    'list targets')
+        if [ -e calls ] && [ -f ../probes ]; then
+            # Only live checks participate. Keep the log outside the session,
+            # since MirrorCore removes the entire directory when it exits.
+            count=$(wc -l < ../probes)
+            case "$((count + 1))" in
+                1) echo timeout >> ../probes; exec /bin/sleep 30 ;;
+                2|4) echo ok >> ../probes ;;
+                3) echo missing >> ../probes; exit 0 ;;
+                *) # A failed command with plausible stdout is still a failure.
+                    echo failed >> ../probes
+                    echo '192.168.78.9:12345'
+                    exit 1 ;;
+            esac
+        elif [ -e calls ]; then
+            touch checking
+            /bin/sleep 1
+            touch checked
+            # Keep this request in flight until the client closes the pipe.
+            exec /bin/sleep 3
+        fi
+        echo '192.168.78.9:12345' ;;
+    '-t 192.168.78.9:12345 shell echo MIRROR_OK') echo MIRROR_OK ;;
+    '-t 192.168.78.9:12345 shell hidumper -s 3704 -a -all') echo ' * screenLocked false 1234' ;;
+    '-t 192.168.78.9:12345 shell hidumper -s 3301 -a -s') echo 'Current State: AWAKE Reason: TEST Time: 1234' ;;
+    'tconn 192.168.78.9:12345 -remove') echo OK ;;
+    *) exit 2 ;;
+esac
