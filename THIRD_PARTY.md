@@ -1,6 +1,6 @@
 # 第三方组件
 
-源码不含第三方二进制。请在项目根目录创建本地 `deps/`，将下表中的 4 个文件直接放入该目录。也可用 `./build.sh /path/to/deps` 指定其他目录。构建前请核对下载来源和上游许可。
+源码不含第三方二进制。请在项目根目录创建本地 `deps/`，将下表中的 4 个文件直接放入该目录。也可用 `make build DEPS_DIR="/path/to/deps"` 或 `./build.sh /path/to/deps` 指定其他目录。构建前请核对下载来源和上游许可。
 
 | 文件 | 用途 | 来源 |
 |---|---|---|
@@ -13,7 +13,7 @@
 
 在 [OpenHarmony 7.0 发行目录](https://repo.huaweicloud.com/openharmony/os/7.0-Release/) 查找 `L2-SDK-MAC-M1-PUBLIC_20260829.tar.gz`。打开归档中的 `sdk/packages/ohos-sdk/darwin/toolchains-darwin-arm64-26.0.0.38-Release.zip`，从其 `toolchains/` 子目录提取上表前三个文件。
 
-HOScrcpy 的[上游项目](https://gitcode.com/OpenHarmonyToolkitsPlaza/HOScrcpy)提供项目说明。本机构建使用过[社区镜像的固定提交](https://github.com/ns-zzj/dsh-hos-scrcpy/tree/c2f94df15542d471f8c5d9908a78e335041caa4f/resources)中的同名 JAR。该 JAR 未签名。四个输入文件的预期 SHA-256 列在 `build.sh` 中。摘要只能确认与已测试文件一致，不能代替来源和授权核实。
+HOScrcpy 的[上游项目](https://gitcode.com/OpenHarmonyToolkitsPlaza/HOScrcpy)提供项目说明。本机构建使用过[社区镜像的固定提交](https://github.com/ns-zzj/dsh-hos-scrcpy/tree/c2f94df15542d471f8c5d9908a78e335041caa4f/resources)中的同名 JAR。该 JAR 未签名。四个输入文件的预期 SHA-256 列在 [config/deps.sha256](config/deps.sha256) 中。构建、应用检查和解压复查使用同一份清单。摘要只能确认与已测试文件一致，不能代替来源和授权核实。
 
 ## 构建产物
 

@@ -1,15 +1,31 @@
-# 鸿映
+# 鸿映 · HongYing
 
-在 Apple 芯片的 Mac 上，通过同一个可信 Wi-Fi 查看和操作鸿蒙手机。用 Swift 显示和解码 H.264，Rust 管理无线调试会话，Java 调用 HOScrcpy 处理视频与输入。当前版本为 0.2.6，适合个人测试。
+在 Apple 芯片的 Mac 上，通过同一个可信 Wi-Fi 查看和操作鸿蒙手机。首次连接和日常使用都走无线调试。支持鼠标点按与拖动、触控板滑动、三键导航和单行文字输入。默认请求 50 fps，可选择 120 fps。
 
-## 构建
+**0.2.6 · 本机测试版**　[连接手机](#无线连接) · [窗口快捷键](#在窗口里操作) · [架构与协议](docs/architecture.md) · [构建和测试](docs/build.md) · [第三方依赖](THIRD_PARTY.md)
 
-需要 macOS 14.4 或更高版本、Xcode 命令行工具、支持 2024 edition 的 Rust、带 jlink 和 jmods 的 arm64 JDK 17、Python 3.9 或更高版本。请在项目根目录执行命令。
+## 快速开始
 
-1. 运行 `./tests/run.sh` 做离线检查。测试使用模拟 HDC 和 SDK，不需要手机、第三方 JAR 或调试凭据。
-2. 按 [第三方组件说明](THIRD_PARTY.md) 在本机准备 4 个文件。构建脚本不联网下载。
-3. 运行 `./build.sh`，或把依赖目录作为唯一参数传入。脚本核验依赖、编译程序、生成精简 Java 运行环境、临时签名并检查产物。
-4. 运行 `open .build/鸿映.app`。构建后的 App 可以单独移动，建议退出应用后再替换。临时签名仅供本地测试。
+开发环境需要 macOS 14.4 或更高版本、Xcode 命令行工具、支持 2024 edition 的 Rust 和 Cargo、含 jlink 与 jmods 的 arm64 JDK 17、Python 3.9 或更高版本。请在仓库根目录执行命令。
+
+1. 运行 `make ci` 检查环境、审计源码、运行离线测试并生成源码 ZIP。此步骤只用模拟 HDC 和 SDK，无需手机、调试凭据或第三方 JAR。
+2. 按[第三方组件说明](THIRD_PARTY.md)在本机准备 4 个文件。构建脚本不联网下载。
+3. 运行 `make build` 编译应用，或运行 `make package` 编译、打包并复查解压后的应用。外部依赖目录可通过 `DEPS_DIR="/path/to/deps"` 指定。
+4. 运行 `open .build/鸿映.app`。应用使用临时签名，仅供本地测试。可在退出后整体移动。
+
+执行 `make help` 查看全部入口。直接运行 `./tests/run.sh` 可做离线回归，`./build.sh` 可单独构建。ZIP 和对应的 SHA-256 校验文件位于 `.build/packages/`。
+
+## 项目结构
+
+| 目录 | 职责 |
+| --- | --- |
+| [src/macos](src/macos) | Swift 客户端，管理窗口、会话、H.264 解码与触控 |
+| [src/core](src/core) | Rust 进程 MirrorCore，管理 HDC 连接、输入队列和子进程回收 |
+| [src/bridge](src/bridge) | Java 调用 HOScrcpy，管理采集、屏幕状态与输入 |
+| [config](config) · [tools](tools) | 应用元数据、固定的依赖摘要和图标生成器 |
+| [scripts](scripts) · [tests](tests) | 环境检查、源码归档、应用打包和分模块测试 |
+
+[进程图与管道协议](docs/architecture.md)说明了画面如何到达 Mac、点击如何发回手机，以及锁屏和网络波动时的处理。
 
 ## 无线连接
 
@@ -51,7 +67,7 @@
 
 - `python3 -B tests/audit.py source .` 检查文件清单、非示例地址、本机路径和常见凭据特征。跳过本机的 `.git/`、`.build/`、`deps/` 和 Finder 的 `.DS_Store`。
 - `./tests/smoke.sh .build/鸿映.app` 校验签名、包内隐私检查和内置 Java 类加载，不启动手机连接。
-- `.gitignore` 只放行列明的源码、测试和文档。新增文件需同步检查 `tests/audit.py` 的清单。提交前请核对 `git diff --cached --name-only`，尤其注意已跟踪文件和强制添加的文件。不要提交二进制依赖、应用包、调试密钥、日志、截图或运行数据。
+- `.gitignore` 只放行列明的源码、测试和文档。新增文件需更新这份清单，源码审计和打包也会使用它。提交前请核对 `git diff --cached --name-only`，尤其注意已跟踪文件和强制添加的文件。不要提交二进制依赖、应用包、调试密钥、日志、截图或运行数据。
 
 ## 许可证
 

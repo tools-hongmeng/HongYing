@@ -1,4 +1,7 @@
-// Appended to UI.swift only in a temporary test target to access its private views.
+import AppKit
+import CoreVideo
+import QuartzCore
+
 // This process never shows a window, posts a system event, or starts the stream.
 private func spin(_ timeout: TimeInterval, until ready: () -> Bool = { false }) {
     let stop = ProcessInfo.processInfo.systemUptime + timeout
@@ -10,7 +13,7 @@ private func spin(_ timeout: TimeInterval, until ready: () -> Bool = { false }) 
 }
 
 private func check(_ ok: @autoclosure () -> Bool, _ what: String, line: UInt = #line) {
-    if !ok() { print("FAIL GestureCheck.swift \(line): \(what)"); exit(1) }
+    if !ok() { print("FAIL gestures/main.swift \(line): \(what)"); exit(1) }
 }
 
 private func image(_ width: Int = 640, _ height: Int = 960) -> CVPixelBuffer {
@@ -29,41 +32,48 @@ private func image(_ width: Int = 640, _ height: Int = 960) -> CVPixelBuffer {
 private extension MirrorPane {
     func checkStatus(_ expected: Phase, title: String, detail: String) {
         layoutSubtreeIfNeeded()
+        let status = statusForTesting
+        let groups = groupsForTesting
         check(phase == expected && showsStatusPage, title)
-        check(!statusTitle.isHidden && statusTitle.stringValue == title && statusIcon.image != nil, "status heading")
-        check(!message.isHidden && message.stringValue == detail, "current connection detail")
-        check(setupViews.allSatisfy { $0.isHidden }, "no address form during recovery")
+        check(!status.title.isHidden && status.title.stringValue == title && status.icon.image != nil, "status heading")
+        check(!status.detail.isHidden && status.detail.stringValue == detail, "current connection detail")
+        check(groups.setup.allSatisfy { $0.isHidden }, "no address form during recovery")
         check(canvas.isHidden && canvas.frameSize == .zero && !canControl && !canNavigate, "old image cleared")
-        check(navigation.allSatisfy { $0.isHidden && !$0.isEnabled }, "no navigation during recovery")
-        check(controls.allSatisfy { $0.isHidden }, "no text controls during recovery")
-        check(!leave.isHidden && leave.isEnabled && bounds.contains(leave.frame), "disconnect remains available")
-        check(wake.isHidden == (expected != .locked) && wake.isEnabled == (expected == .locked), "only locked can wake")
+        check(groups.navigation.allSatisfy { $0.isHidden && !$0.isEnabled }, "no navigation during recovery")
+        check(groups.text.allSatisfy { $0.isHidden }, "no text controls during recovery")
+        check(!status.leave.isHidden && status.leave.isEnabled && bounds.contains(status.leave.frame), "disconnect remains available")
+        check(status.wake.isHidden == (expected != .locked) && status.wake.isEnabled == (expected == .locked), "only locked can wake")
         if expected == .checking {
-            check(statusHint.stringValue.contains("自动重试") && statusHint.stringValue.contains("无需重复解锁"), "checking guidance")
+            check(status.hint.stringValue.contains("自动重试") && status.hint.stringValue.contains("无需重复解锁"), "checking guidance")
         }
     }
 
-    func testDisconnect() { leave.performClick(nil) }
+    func testDisconnect() { statusForTesting.leave.performClick(nil) }
 
     func checkDeviceTitle(_ title: String) {
         layoutSubtreeIfNeeded()
+        let deviceTitle = liveForTesting.title
         check(deviceTitle.stringValue == title, "only the session market name is shown")
         check(deviceTitle.isHidden == title.isEmpty, "empty device title is hidden")
-        check(liveNotice.hitTest(.zero) == nil, "feedback never steals phone input")
+        check(liveForTesting.notice.hitTest(.zero) == nil, "feedback never steals phone input")
     }
 
     func testTextCleared() {
         if isCompact { toggleCompact() }
+        let input = liveForTesting.input
+        let send = liveForTesting.send
         input.stringValue = "文本测试"
-        refreshButtons()
-        sendText()
+        controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: input))
+        check(send.isEnabled, "send enabled for valid input")
+        send.sendAction(send.action, to: send.target)
         check(input.stringValue.isEmpty && !send.isEnabled, "sent text cleared")
-        sendText()
+        send.sendAction(send.action, to: send.target)
     }
 }
 
 private extension MirrorUI {
     func checkRecovery() {
+        let panel = panelForTesting
         var observed: [MirrorAction] = []
         onAction = { observed.append($0) }
         func present() {
@@ -74,8 +84,8 @@ private extension MirrorUI {
         func verifyCheck(_ message: String) {
             checking(message)
             panel.checkStatus(.checking, title: "正在检查连接", detail: message)
-            check(!canWake && optionsMenu().item(withTitle: "唤醒手机") == nil, "no wake during checks")
-            check(optionsMenu().item(withTitle: "断开连接")?.isEnabled == true, "can disconnect through menu")
+            check(!canWake && menuForTesting().item(withTitle: "唤醒手机") == nil, "no wake during checks")
+            check(menuForTesting().item(withTitle: "断开连接")?.isEnabled == true, "can disconnect through menu")
             check(!displayPixel(image(), detail: "late"), "reject queued frame while checking")
             panel.wakePhone()
             panel.goBack()
@@ -90,7 +100,7 @@ private extension MirrorUI {
         verifyCheck("retry")
         locked("confirmed")
         panel.checkStatus(.locked, title: "等待手机解锁", detail: "confirmed")
-        check(canWake && optionsMenu().item(withTitle: "唤醒手机")?.isEnabled == true, "wake on confirmed lock")
+        check(canWake && menuForTesting().item(withTitle: "唤醒手机")?.isEnabled == true, "wake on confirmed lock")
         panel.wakePhone()
         check(observed == [.wake], "manual wake only")
         observed.removeAll()
@@ -132,24 +142,24 @@ private extension MirrorUI {
         panel.checkDeviceTitle("")
         disconnected("done")
         print("PASS device name shown only when known and live, never reused for the next session")
-        check(!window.isVisible && panel.phase == .idle && !canNavigate, "hidden test session ended")
+        check(panel.window?.isVisible == false && panel.phase == .idle && !canNavigate, "hidden test session ended")
         print("PASS connection checks, confirmed lock, automatic recovery, stale frames and disconnect")
     }
 
     func checkFrameRates() {
-        let menu = optionsMenu()
+        let menu = menuForTesting()
         let standard = menu.item(withTag: 50)!
         let high = menu.item(withTag: 120)!
         check(frameRate == .standard && standard.state == .on && high.state == .off, "default 50 fps")
         menu.performActionForItem(at: menu.index(of: high))
-        check(frameRate == .high && optionsMenu().item(withTag: 120)?.state == .on, "120 fps selection")
+        check(frameRate == .high && menuForTesting().item(withTag: 120)?.state == .on, "120 fps selection")
         pending("offline")
-        check(optionsMenu().item(withTag: 50) == nil, "no frame-rate change during capture")
-        selectFrameRate(standard)
+        check(menuForTesting().item(withTag: 50) == nil, "no frame-rate change during capture")
+        menu.performActionForItem(at: menu.index(of: standard))
         check(frameRate == .high, "stale menu cannot change active settings")
         disconnected("")
-        selectFrameRate(standard)
-        check(frameRate == .standard && optionsMenu().item(withTag: 50)?.state == .on, "50 fps selection")
+        menu.performActionForItem(at: menu.index(of: standard))
+        check(frameRate == .standard && menuForTesting().item(withTag: 50)?.state == .on, "50 fps selection")
         print("PASS frame-rate menu defaults to 50 fps and selects 50/120 only while idle")
     }
 }
