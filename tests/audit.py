@@ -7,26 +7,17 @@ from pathlib import Path, PurePosixPath
 import pwd
 import re
 import sys
+from typing import NamedTuple
 import zipfile
 import zlib
 
-# Keep additions explicit. No recursive globs for tests, previews or build output.
-SOURCE = frozenset("""
-.gitignore LICENSE README.md THIRD_PARTY.md Info.plist build.sh
-Icon.swift UI.swift Video.swift main.swift core.rs ScreenMonitor.java Stream.java
-tests/audit.py tests/run.sh tests/smoke.sh tests/FramePause.swift
-tests/GestureCheck.swift tests/ScreenMonitorTest.java
-tests/geometry/main.swift tests/video/main.swift
-tests/pipeline/hdc tests/pipeline/verify.py
-tests/bridge/fake-hdc tests/bridge/verify.py tests/bridge/HosRemoteConfig.java
-tests/bridge/HosRemoteDevice.java tests/bridge/ScreenCapCallback.java tests/bridge/Size.java
-""".split())
-SOURCE_DIRS = {str(p) for name in SOURCE for p in PurePosixPath(name).parents}
+LOCAL_DIRS = {".git", ".build", "deps"}
+RUST_MAIN = "src/core/src/main.rs"
 
 # Permit only the fixtures already used in these files. No blanket test exclusion.
 FIXTURES = {
     "README.md": (b"192.168.1.20:37185",),
-    "core.rs": (b"192.168.1.2:333", b"192.168.3.4:0", b"9.8.7.6:5555",
+    RUST_MAIN: (b"192.168.1.2:333", b"192.168.3.4:0", b"9.8.7.6:5555",
                 b"10.0.0.1:2", b"localhost:333"),
     "tests/ScreenMonitorTest.java": (b"127.0.0.1:7352", b"192.0.2.2:1234"),
     "tests/bridge/HosRemoteConfig.java": (b"192.168.78.9:12345",),
@@ -63,6 +54,48 @@ PRIVATE_NAME = re.compile(
 )
 
 
+class SourceFile(NamedTuple):
+    name: str
+    data: bytes
+    mode: int
+
+
+class AuditResult(NamedTuple):
+    checked: int
+    rejected: int
+    reasons: list[str]
+    files: list[SourceFile]
+
+
+def source_manifest(data):
+    """The only supported gitignore dialect is deny-all, then literal inclusions."""
+    files, dirs, seen = set(), set(), set()
+    deny_all = False
+    for line in data.decode("utf-8").split("\n"):
+        line = line.removesuffix("\r")
+        if not line.strip() or line.startswith("#"):
+            continue
+        if not deny_all and line == "*":
+            deny_all = True
+            continue
+        match = re.fullmatch(r"!/([\w.+-]+(?:/[\w.+-]+)*)(/?)", line)
+        if not deny_all or not match:
+            raise ValueError
+        name, directory = match.groups()
+        parts = name.split("/")
+        # The Swift session type shares the prefix of local session directories.
+        if (name.casefold() in seen or parts[0].casefold() in LOCAL_DIRS or
+                any(p in (".", "..") or (p != "Session.swift" and PRIVATE_NAME.search(p))
+                    for p in parts)):
+            raise ValueError
+        seen.add(name.casefold())
+        (dirs if directory else files).add(name)
+    parents = {str(PurePosixPath(name).parent) for name in files | dirs}
+    if ".gitignore" not in files or not parents <= dirs | {"."}:
+        raise ValueError
+    return files, dirs
+
+
 def local_user():
     name = pwd.getpwuid(os.getuid()).pw_name.casefold()
     if len(name) < 5 or name in ("runner", "admin", "administrator", "developer",
@@ -82,13 +115,18 @@ def inspect_data(data, user):
 
 
 def check_source(name, data, user):
-    if b"\0" in data:
+    if re.search(rb"[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f]", data):
         yield "非文本"
         return
     data.decode("utf-8")
-    allowed = () if name == "core.rs" else FIXTURES.get(name, ())
+    if name == "config/deps.sha256":
+        try:
+            sdk_digest(data)
+        except ValueError:
+            yield "依赖清单必须完整列出四个固定输入的 SHA-256"
+    allowed = () if name == RUST_MAIN else FIXTURES.get(name, ())
     for number, line in enumerate(data.splitlines(), 1):
-        if name == "core.rs" and line.strip() == b"mod tests {":
+        if name == RUST_MAIN and line.strip() == b"mod tests {":
             allowed = FIXTURES[name]
         rules = set(inspect_data(line, user))
         if ASSIGNMENT.search(line):
@@ -121,16 +159,34 @@ def check_binary(stream, user):
 
 # The pinned SDK contains Netty example PEM headers. Never exempt by filename alone.
 SDK_JAR = "Contents/Resources/runtime/hosScrcpy-1.0.18-beta.jar"
-SDK_SHA256 = "2ce60b1893cc2be471a8cd7eab7e4127e41921f1f89a32a134c730ba15c8c0fd"
+CHECKSUMS = Path(__file__).resolve().parents[1] / "config/deps.sha256"
+
+
+def sdk_digest(data):
+    expected = {"hdc", "libusb_shared.dylib", "NOTICE.txt", PurePosixPath(SDK_JAR).name}
+    names = set()
+    digest = None
+    for line in data.decode("ascii").splitlines():
+        match = re.fullmatch(r"([0-9a-fA-F]{64})  ([\w.+-]+)", line)
+        if not match or match[2] in names or match[2] not in expected:
+            raise ValueError
+        names.add(match[2])
+        if match[2] == PurePosixPath(SDK_JAR).name:
+            digest = match[1].lower()
+    if not digest or names != expected:
+        raise ValueError
+    return digest
 
 
 def check_app_file(path, name, user):
     if name == SDK_JAR:
+        if CHECKSUMS.parent.is_symlink() or CHECKSUMS.is_symlink() or not CHECKSUMS.is_file():
+            raise ValueError
         with path.open("rb") as stream:
             digest = hashlib.sha256()
             for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(chunk)
-        if digest.hexdigest() != SDK_SHA256:
+        if digest.hexdigest() != sdk_digest(CHECKSUMS.read_bytes()):
             yield "第三方 JAR 摘要不匹配"
         return
     with path.open("rb") as stream:
@@ -164,6 +220,13 @@ def audit(base, source):
     user = local_user()
     reasons = set()
     rejected = checked = 0
+    files = []
+    if source:
+        ignore = base / ".gitignore"
+        if ignore.is_symlink() or not ignore.is_file():
+            raise ValueError
+        manifest = ignore.read_bytes()
+        missing, dirs = source_manifest(manifest)
     todo = [base]
     while todo:
         for path in todo.pop().iterdir():
@@ -177,9 +240,9 @@ def audit(base, source):
             if source:
                 if path.name == ".DS_Store" and path.is_file():
                     continue
-                if name in (".git", ".build", "deps") and directory:
+                if name in LOCAL_DIRS and directory:
                     continue  # Local working directories, never part of the source export.
-                if name not in (SOURCE_DIRS if directory else SOURCE):
+                if name not in (dirs if directory else missing):
                     reasons.add("源码清单外的文件或目录")
                     rejected += 1
                     continue
@@ -197,12 +260,17 @@ def audit(base, source):
             else:
                 checked += 1
                 if source:
-                    reasons.update(check_source(name, path.read_bytes(), user))
+                    missing.remove(name)
+                    data = manifest if name == ".gitignore" else path.read_bytes()
+                    reasons.update(check_source(name, data, user))
+                    files.append(SourceFile(name, data, 0o755 if path.stat().st_mode & 0o111 else 0o644))
                 else:
                     reasons.update(check_app_file(path, name, user))
+    if source and missing:
+        reasons.add(f"缺少 {len(missing)} 个清单文件")
     if not checked:
         reasons.add("无可检查的文件")
-    return checked, rejected, sorted(reasons)
+    return AuditResult(checked, rejected, sorted(reasons), [] if reasons else files)
 
 
 def main():
@@ -211,14 +279,14 @@ def main():
     parser.add_argument("directory", type=Path)
     args = parser.parse_args()
     try:
-        checked, rejected, reasons = audit(args.directory, args.mode == "source")
+        result = audit(args.directory, args.mode == "source")
     except (OSError, ValueError, RuntimeError, KeyError, zipfile.BadZipFile, zlib.error, EOFError):
-        print("FAIL 无法安全完成检查，请检查目录、文件编码或归档是否完整。", file=sys.stderr)
+        print("FAIL 无法安全完成检查，请检查目录、清单、文件编码或归档是否完整。", file=sys.stderr)
         return 2
-    print("FAIL" if reasons else "PASS", args.mode, f"检查 {checked} 文件，拒绝 {rejected} 项")
-    for reason in reasons:
+    print("FAIL" if result.reasons else "PASS", args.mode, f"检查 {result.checked} 文件，拒绝 {result.rejected} 项")
+    for reason in result.reasons:
         print(" -", reason)
-    return int(bool(reasons))
+    return int(bool(result.reasons))
 
 
 if __name__ == "__main__":

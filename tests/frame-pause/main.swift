@@ -1,18 +1,28 @@
 // Run the real session timer with a hidden window and an in-memory video source.
+import AppKit
+import CoreVideo
 import QuartzCore
+
+private extension Data {
+    // Encode expected lengths independently of the production packet writer.
+    mutating func appendLength(_ count: Int) {
+        var length = UInt32(count).bigEndian
+        Swift.withUnsafeBytes(of: &length) { append(contentsOf: $0) }
+    }
+}
 
 extension MirrorApp {
     func checkFramePause() {
-        ui=MirrorUI(address:"")
+        let ui=MirrorUI(address:"")
         ui.onAction={ [weak self] event in self?.action(event) }
         ui.pending("离线测试")
         let s=Session("offline",frameRate:ui.frameRate)
         precondition(s.frameRate == .standard && s.detail.contains("50 fps"))
-        active=s
+        attachForTesting(s, to: ui)
         // An in-progress HDC authorization must not expire on the video deadline.
         s.started=now()-70
         tick()
-        precondition(active===s && !s.closed && s.awaitingAuthorization)
+        precondition(sessionForTesting===s && !s.closed && s.awaitingAuthorization)
         s.started=now()
         s.awaitingAuthorization=false
         print("PASS pairing and video startup have independent deadlines")
@@ -27,7 +37,7 @@ extension MirrorApp {
             memset(CVPixelBufferGetBaseAddress(frame)!,shade,CVPixelBufferGetDataSize(frame))
             CVPixelBufferUnlockBaseAddress(frame,[])
             let ticket=s.frames.put(frame)!
-            draw(s,ticket)
+            drawForTesting(s,ticket)
             let deadline=now()+2
             while !ui.canControl && now()<deadline {
                 CATransaction.flush()
@@ -64,7 +74,7 @@ extension MirrorApp {
         func expect(_ event:MirrorAction, _ code:UInt8, _ payload:Data=Data()) {
             action(event)
             expected.append(code)
-            expected.integer(payload.count)
+            expected.appendLength(payload.count)
             expected.append(payload)
         }
         // Navigation is unavailable until the first video frame.
@@ -74,7 +84,7 @@ extension MirrorApp {
             s.lastVisible=now()-age
             s.started=s.lastVisible-1
             tick()
-            precondition(active===s && !s.closed, "quiet screen dropped the connection")
+            precondition(sessionForTesting===s && !s.closed, "quiet screen dropped the connection")
             // No new frame or receipt is required between these actions.
             expect(.home,4)
             expect(.recents,10)
@@ -91,10 +101,10 @@ extension MirrorApp {
         expect(.recents,10)
         expect(.tap(22,33),1,s.point(22,33))
         let reader=DispatchGroup()
-        DispatchQueue.global().async(group:reader) { self.readStream(s) }
+        DispatchQueue.global().async(group:reader) { self.readForTesting(s) }
         func status(_ code:UInt8, _ text:String) {
             var packet=Data([code])
-            packet.integer(text.utf8.count)
+            packet.appendLength(text.utf8.count)
             packet.append(contentsOf:text.utf8)
             try! s.output.fileHandleForWriting.write(contentsOf:packet)
         }
@@ -112,7 +122,7 @@ extension MirrorApp {
         action(.recents)
         s.started=now()-3600
         tick()
-        precondition(active===s && s.width==0 && !s.closed)
+        precondition(sessionForTesting===s && s.width==0 && !s.closed)
         status(7,"连接已恢复")
         waitFor { !s.paused && !ui.canNavigate }
         precondition(!s.awaitingAuthorization && now()-s.started<3)
@@ -123,7 +133,7 @@ extension MirrorApp {
         waitFor { s.paused && ui.canWake && !ui.canControl }
         s.started=now()-3600
         tick()
-        precondition(active===s && !s.closed, "waiting for unlock should keep the session")
+        precondition(sessionForTesting===s && !s.closed, "waiting for unlock should keep the session")
         action(.recents)
         action(.home)
         action(.tap(11,22))

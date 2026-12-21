@@ -1,0 +1,10 @@
+[package]
+name = "mirror-core"
+edition = "2024"
+publish = false
+
+[lints.rust]
+warnings = "deny"
+
+[profile.release]
+strip = "debuginfo"
